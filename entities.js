@@ -6,18 +6,60 @@ export class EcosystemManager {
     this.scene = scene;
     this.preyList = [];
     this.mines = [];
-    this.particles = [];
+
+    // Pooled VFX arrays (zero runtime allocations in hot loop)
+    this.particlePool = [];
+    this.activeParticles = [];
+    this.ringPool = [];
+    this.activeRings = [];
 
     this._initSharedAssets();
+    this._initVfxPools();
     this.spawnInitialEcosystem();
   }
 
   _initSharedAssets() {
-    this.fishColors = [0x00f5d4, 0xffbe0b, 0xff5e5b, 0x3a86ff, 0xfb5607, 0x72efdd];
+    this.fishColors = [0x00f5d4, 0xffbe0b, 0xff5e5b, 0x00bbf9, 0xfb5607, 0x38ef7d];
+    this.fishMats = this.fishColors.map(
+      (color) =>
+        new THREE.MeshStandardMaterial({
+          color,
+          emissive: color,
+          emissiveIntensity: 0.22,
+          roughness: 0.28,
+          metalness: 0.2
+        })
+    );
+
+    // Shared geometries for prey (eliminates hundreds of duplicate geometry allocations)
+    this.fishBodyGeo = new THREE.ConeGeometry(0.38, 1.35, 8);
+    this.fishBodyGeo.rotateX(-Math.PI / 2);
+    this.fishBodyGeo.scale(0.65, 1.0, 1.0);
+
+    this.fishTailGeo = new THREE.ConeGeometry(0.32, 0.55, 3);
+    this.fishTailGeo.rotateX(Math.PI / 2);
+    this.fishTailGeo.scale(0.3, 1.0, 1.0);
+
+    this.squidMantleGeo = new THREE.ConeGeometry(0.42, 1.55, 8);
+    this.squidMantleGeo.rotateX(Math.PI / 2);
+    this.squidTentacleGeo = new THREE.CylinderGeometry(0.05, 0.015, 0.9, 5);
+    this.squidTentacleGeo.rotateX(Math.PI / 2);
+    this.squidMat = new THREE.MeshStandardMaterial({
+      color: 0xff2a85,
+      emissive: 0xff0055,
+      emissiveIntensity: 0.48,
+      roughness: 0.25
+    });
+
     this.bloodMat = new THREE.MeshBasicMaterial({
-      color: 0xd90429,
+      color: 0xe60026,
       transparent: true,
       opacity: 0.88
+    });
+    this.goreMat = new THREE.MeshBasicMaterial({
+      color: 0x8a0018,
+      transparent: true,
+      opacity: 0.92
     });
     this.splashMat = new THREE.MeshBasicMaterial({
       color: 0xdff8ff,
@@ -25,34 +67,184 @@ export class EcosystemManager {
       opacity: 0.88
     });
     this.bubbleMat = new THREE.MeshBasicMaterial({
-      color: 0xa8f5ff,
+      color: 0x9ef5ff,
       transparent: true,
-      opacity: 0.65
+      opacity: 0.68
     });
+    this.boostFoamMat = new THREE.MeshBasicMaterial({
+      color: 0x00f5d4,
+      transparent: true,
+      opacity: 0.78
+    });
+
     this.particleGeo = new THREE.DodecahedronGeometry(0.28, 0);
-    this.bubbleGeo = new THREE.SphereGeometry(0.16, 6, 6);
+    this.bubbleGeo = new THREE.SphereGeometry(0.17, 6, 6);
+    this.shockRingGeo = new THREE.RingGeometry(0.65, 1.0, 24);
+  }
+
+  _initVfxPools() {
+    // 1. Pre-allocate 190 pooled particle meshes
+    for (let i = 0; i < 190; i++) {
+      const mesh = new THREE.Mesh(this.particleGeo, this.bloodMat);
+      mesh.visible = false;
+      mesh.matrixAutoUpdate = true;
+      this.scene.add(mesh);
+      this.particlePool.push({
+        mesh,
+        vel: new THREE.Vector3(),
+        life: 0,
+        maxLife: 1,
+        inUse: false
+      });
+    }
+
+    // 2. Pre-allocate 14 pooled 3D shockwave / breach splash rings
+    for (let i = 0; i < 14; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0x00f5d4,
+        transparent: true,
+        opacity: 0.8,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending
+      });
+      const mesh = new THREE.Mesh(this.shockRingGeo, mat);
+      mesh.visible = false;
+      this.scene.add(mesh);
+      this.ringPool.push({
+        mesh,
+        mat,
+        life: 0,
+        maxLife: 0.6,
+        maxScale: 8.0,
+        inUse: false
+      });
+    }
+  }
+
+  _acquireParticle() {
+    for (let i = 0; i < this.particlePool.length; i++) {
+      const p = this.particlePool[i];
+      if (!p.inUse) {
+        p.inUse = true;
+        this.activeParticles.push(p);
+        return p;
+      }
+    }
+    return null;
+  }
+
+  spawnBloodBurst(position, count = 20, isSplash = false) {
+    for (let i = 0; i < count; i++) {
+      const pt = this._acquireParticle();
+      if (!pt) break;
+
+      pt.mesh.geometry = isSplash && i % 2 === 0 ? this.bubbleGeo : this.particleGeo;
+      pt.mesh.material = isSplash
+        ? this.splashMat
+        : i % 3 === 0
+        ? this.goreMat
+        : this.bloodMat;
+
+      pt.mesh.position.copy(position);
+      const scale = (isSplash ? 0.75 : 0.65) + Math.random() * 1.35;
+      pt.mesh.scale.setScalar(scale);
+      pt.mesh.visible = true;
+
+      const spread = isSplash ? 16 : 14;
+      pt.vel.set(
+        (Math.random() - 0.5) * spread,
+        (isSplash ? 0.15 : -0.25) + Math.random() * spread * 0.8,
+        (Math.random() - 0.5) * spread
+      );
+      pt.maxLife = 0.72 + Math.random() * 0.45;
+      pt.life = pt.maxLife;
+    }
+
+    if (isSplash) {
+      this.spawnShockwaveRing(position, 0xa8f5ff, 6.5, true);
+    } else if (count >= 20) {
+      this.spawnShockwaveRing(position, 0xff1e42, 4.8, false);
+    }
+  }
+
+  spawnWakeBubble(position, scale = 1.0, isFrenzyOrSkill = false) {
+    const count = isFrenzyOrSkill ? 2 : 1;
+    for (let c = 0; c < count; c++) {
+      const pt = this._acquireParticle();
+      if (!pt) break;
+
+      pt.mesh.geometry = this.bubbleGeo;
+      pt.mesh.material = isFrenzyOrSkill && c === 1 ? this.boostFoamMat : this.bubbleMat;
+      pt.mesh.position.set(
+        position.x + (Math.random() - 0.5) * 1.3 * scale,
+        position.y + (Math.random() - 0.5) * 0.85 * scale,
+        position.z + (Math.random() - 0.5) * 1.3 * scale
+      );
+      pt.mesh.scale.setScalar((0.68 + Math.random() * 1.1) * scale);
+      pt.mesh.visible = true;
+
+      pt.vel.set(
+        (Math.random() - 0.5) * 2.4,
+        2.4 + Math.random() * 2.2,
+        (Math.random() - 0.5) * 2.4
+      );
+      pt.maxLife = 0.45 + Math.random() * 0.35;
+      pt.life = pt.maxLife;
+    }
+  }
+
+  spawnShockwaveRing(position, colorHex = 0x00f5d4, maxScale = 7.0, isHorizontal = false) {
+    for (let i = 0; i < this.ringPool.length; i++) {
+      const r = this.ringPool[i];
+      if (!r.inUse) {
+        r.inUse = true;
+        r.mat.color.setHex(colorHex);
+        r.mat.opacity = 0.82;
+        r.mesh.position.copy(position);
+        if (isHorizontal) {
+          r.mesh.rotation.set(-Math.PI / 2, 0, 0);
+        } else {
+          r.mesh.rotation.set(Math.random() * 0.5, Math.random() * Math.PI, 0);
+        }
+        r.mesh.scale.setScalar(0.5);
+        r.mesh.visible = true;
+        r.maxLife = 0.48;
+        r.life = r.maxLife;
+        r.maxScale = maxScale;
+        this.activeRings.push(r);
+        return;
+      }
+    }
   }
 
   spawnInitialEcosystem() {
-    this.preyList.forEach((p) => this.scene.remove(p.mesh));
-    this.mines.forEach((m) => this.scene.remove(m.mesh));
-    this.preyList = [];
-    this.mines = [];
+    if (this.preyList.length > 0) {
+      // Reuse existing prey meshes in-place!
+      for (let i = 0; i < this.preyList.length; i++) {
+        this.recyclePrey(this.preyList[i]);
+      }
+      return;
+    }
 
-    // 1. 52 Tropical Fish
-    for (let i = 0; i < 52; i++) this._spawnFish();
-    // 2. 14 Sea Turtles
+    // 1. 48 Tropical & Bait Fish
+    for (let i = 0; i < 48; i++) this._spawnFish();
+    // 2. 12 Bioluminescent Squids (darting mid-depth prey)
+    for (let i = 0; i < 12; i++) this._spawnSquid();
+    // 3. 14 Sea Turtles
     for (let i = 0; i < 14; i++) this._spawnTurtle();
-    // 3. 12 Divers & Surface Swimmers
+    // 4. 12 Divers & Surface Swimmers
     for (let i = 0; i < 12; i++) this._spawnDiver(i < 6);
-    // 4. 6 Patrol Boats
+    // 5. 6 Patrol Boats
     for (let i = 0; i < 6; i++) this._spawnBoat();
-    // 5. 8 Sky Seagulls
+    // 6. 8 Sky Seagulls
     for (let i = 0; i < 8; i++) this._spawnSeagull();
-    // 6. 2 Golden Treasure Submarines (High-value Boss Targets!)
-    for (let i = 0; i < 2; i++) this._spawnGoldenSub();
-    // 7. 16 Naval Sea Mines
-    for (let i = 0; i < 16; i++) this._spawnSeaMine();
+    // 7. 3 Golden Treasure Submarines (High-value Boss Targets!)
+    for (let i = 0; i < 3; i++) this._spawnGoldenSub();
+    // 8. 16 Naval Sea Mines
+    if (this.mines.length === 0) {
+      for (let i = 0; i < 16; i++) this._spawnSeaMine();
+    }
   }
 
   _randomXZ(minDist = 18, maxDist = 175) {
@@ -61,32 +253,42 @@ export class EcosystemManager {
     return { x: Math.cos(angle) * r, z: Math.sin(angle) * r };
   }
 
-  _spawnFish(nearPos = null) {
-    const group = new THREE.Group();
-    const color = this.fishColors[Math.floor(Math.random() * this.fishColors.length)];
-    const mat = new THREE.MeshStandardMaterial({
-      color,
-      emissive: color,
-      emissiveIntensity: 0.18,
-      roughness: 0.3,
-      metalness: 0.2
-    });
+  recyclePrey(prey) {
+    const pos = this._randomXZ(24, 172);
+    prey.yaw = Math.random() * Math.PI * 2;
+    prey.phase = Math.random() * 10;
 
-    const size = 0.68 + Math.random() * 0.65;
-    const bodyGeo = new THREE.ConeGeometry(0.38 * size, 1.35 * size, 8);
-    bodyGeo.rotateX(-Math.PI / 2);
-    bodyGeo.scale(0.65, 1.0, 1.0);
-    const body = new THREE.Mesh(bodyGeo, mat);
+    if (prey.type === 'boat') {
+      prey.mesh.position.set(pos.x, WATER_SURFACE_Y + 0.1, pos.z);
+    } else if (prey.type === 'seagull') {
+      const y = WATER_SURFACE_Y + 4.5 + Math.random() * 8.0;
+      prey.baseY = y;
+      prey.mesh.position.set(pos.x, y, pos.z);
+    } else if (prey.isSurfaceSwimmer) {
+      prey.mesh.position.set(pos.x, WATER_SURFACE_Y - 0.6, pos.z);
+    } else if (prey.type === 'sub') {
+      prey.mesh.position.set(pos.x, OCEAN_FLOOR_Y + 14 + Math.random() * 20, pos.z);
+    } else {
+      const y = OCEAN_FLOOR_Y + 4.5 + Math.random() * (WATER_SURFACE_Y - OCEAN_FLOOR_Y - 7.5);
+      prey.mesh.position.set(pos.x, y, pos.z);
+    }
+  }
+
+  _spawnFish() {
+    const group = new THREE.Group();
+    const mat = this.fishMats[Math.floor(Math.random() * this.fishMats.length)];
+    const size = 0.72 + Math.random() * 0.65;
+
+    const body = new THREE.Mesh(this.fishBodyGeo, mat);
+    body.scale.setScalar(size);
     group.add(body);
 
-    const tailGeo = new THREE.ConeGeometry(0.32 * size, 0.55 * size, 3);
-    tailGeo.rotateX(Math.PI / 2);
-    tailGeo.scale(0.3, 1.0, 1.0);
-    const tail = new THREE.Mesh(tailGeo, mat);
+    const tail = new THREE.Mesh(this.fishTailGeo, mat);
+    tail.scale.setScalar(size);
     tail.position.z = 0.72 * size;
     group.add(tail);
 
-    const pos = nearPos || this._randomXZ(10, 165);
+    const pos = this._randomXZ(10, 165);
     const y = OCEAN_FLOOR_Y + 4 + Math.random() * (WATER_SURFACE_Y - OCEAN_FLOOR_Y - 7);
     group.position.set(pos.x, y, pos.z);
 
@@ -96,16 +298,54 @@ export class EcosystemManager {
       name: 'Cá Nhiệt Đới',
       mesh: group,
       tail,
-      radius: 1.4 * size,
-      speed: 6.5 + Math.random() * 3.5,
+      radius: 1.45 * size,
+      speed: 6.4 + Math.random() * 3.2,
       yaw: Math.random() * Math.PI * 2,
       pitch: 0,
       phase: Math.random() * 10,
       minStage: 1,
-      score: 35,
-      hpRestore: 12,
-      xp: 18,
+      score: 40,
+      hpRestore: 14,
+      xp: 20,
       frenzy: 18,
+      radarType: 'prey'
+    });
+  }
+
+  _spawnSquid() {
+    const group = new THREE.Group();
+    const mantle = new THREE.Mesh(this.squidMantleGeo, this.squidMat);
+    group.add(mantle);
+
+    const tentacles = new THREE.Group();
+    tentacles.position.z = 0.75;
+    for (let t = 0; t < 4; t++) {
+      const ten = new THREE.Mesh(this.squidTentacleGeo, this.squidMat);
+      ten.position.set((t - 1.5) * 0.14, (t % 2) * 0.1 - 0.05, 0.35);
+      tentacles.add(ten);
+    }
+    group.add(tentacles);
+
+    const pos = this._randomXZ(16, 165);
+    const y = OCEAN_FLOOR_Y + 6 + Math.random() * 28;
+    group.position.set(pos.x, y, pos.z);
+
+    this.scene.add(group);
+    this.preyList.push({
+      type: 'squid',
+      name: 'Mực Ống Dạ Quang',
+      mesh: group,
+      tail: tentacles,
+      radius: 1.65,
+      speed: 7.2 + Math.random() * 2.5,
+      yaw: Math.random() * Math.PI * 2,
+      pitch: 0,
+      phase: Math.random() * 10,
+      minStage: 1,
+      score: 65,
+      hpRestore: 18,
+      xp: 28,
+      frenzy: 22,
       radarType: 'prey'
     });
   }
@@ -142,15 +382,15 @@ export class EcosystemManager {
       mesh: group,
       flipL,
       flipR,
-      radius: 1.9,
-      speed: 5.0,
+      radius: 1.95,
+      speed: 4.8,
       yaw: Math.random() * Math.PI * 2,
       pitch: 0,
       phase: Math.random() * 10,
       minStage: 1,
-      score: 80,
-      hpRestore: 24,
-      xp: 34,
+      score: 90,
+      hpRestore: 26,
+      xp: 36,
       frenzy: 26,
       radarType: 'prey'
     });
@@ -198,15 +438,15 @@ export class EcosystemManager {
       legL,
       legR,
       isSurfaceSwimmer,
-      radius: 2.1,
-      speed: 5.8,
+      radius: 2.15,
+      speed: 5.6,
       yaw: Math.random() * Math.PI * 2,
       pitch: 0,
       phase: Math.random() * 10,
       minStage: 1,
-      score: 160,
-      hpRestore: 36,
-      xp: 50,
+      score: 170,
+      hpRestore: 38,
+      xp: 52,
       frenzy: 38,
       radarType: 'human'
     });
@@ -239,15 +479,15 @@ export class EcosystemManager {
       type: 'boat',
       name: 'Tàu Tuần Tra Biển',
       mesh: group,
-      radius: 4.5,
-      speed: 4.2,
+      radius: 4.6,
+      speed: 4.1,
       yaw: Math.random() * Math.PI * 2,
       pitch: 0,
       phase: Math.random() * 10,
       minStage: 2,
-      score: 400,
-      hpRestore: 65,
-      xp: 100,
+      score: 420,
+      hpRestore: 68,
+      xp: 105,
       frenzy: 55,
       radarType: 'human'
     });
@@ -258,7 +498,7 @@ export class EcosystemManager {
     const goldMat = new THREE.MeshStandardMaterial({
       color: 0xffd700,
       emissive: 0xff9f1c,
-      emissiveIntensity: 0.55,
+      emissiveIntensity: 0.58,
       metalness: 0.85,
       roughness: 0.18
     });
@@ -277,18 +517,18 @@ export class EcosystemManager {
     this.scene.add(group);
     this.preyList.push({
       type: 'sub',
-      name: '👑 Tàu Ngầm Hoàng Kim (SIÊU BOSS)',
+      name: 'Tàu Ngầm Hoàng Kim',
       mesh: group,
-      radius: 4.2,
-      speed: 6.0,
+      radius: 4.3,
+      speed: 5.8,
       yaw: Math.random() * Math.PI * 2,
       pitch: 0,
       phase: Math.random() * 10,
-      minStage: 2,
-      score: 650,
-      hpRestore: 90,
-      xp: 140,
-      frenzy: 80,
+      minStage: 3,
+      score: 700,
+      hpRestore: 95,
+      xp: 150,
+      frenzy: 85,
       radarType: 'human'
     });
   }
@@ -321,20 +561,20 @@ export class EcosystemManager {
     this.scene.add(group);
     this.preyList.push({
       type: 'seagull',
-      name: 'Hải Âu Không Trung (BREACH BONUS!)',
+      name: 'Hải Âu Không Trung',
       mesh: group,
       wingL,
       wingR,
       baseY: y,
-      radius: 2.3,
-      speed: 9.0,
+      radius: 2.4,
+      speed: 8.8,
       yaw: Math.random() * Math.PI * 2,
       pitch: 0,
       phase: Math.random() * 10,
       minStage: 1,
-      score: 350,
+      score: 360,
       hpRestore: 45,
-      xp: 70,
+      xp: 75,
       frenzy: 50,
       radarType: 'prey'
     });
@@ -343,14 +583,14 @@ export class EcosystemManager {
   _spawnSeaMine() {
     const group = new THREE.Group();
     const mineMat = new THREE.MeshStandardMaterial({
-      color: 0x222831,
-      metalness: 0.75,
-      roughness: 0.35
+      color: 0x1c252c,
+      metalness: 0.78,
+      roughness: 0.32
     });
     const spikeMat = new THREE.MeshStandardMaterial({
       color: 0xff2e63,
       emissive: 0xff0033,
-      emissiveIntensity: 0.55
+      emissiveIntensity: 0.6
     });
 
     const sphere = new THREE.Mesh(new THREE.IcosahedronGeometry(1.55, 1), mineMat);
@@ -388,57 +628,9 @@ export class EcosystemManager {
     });
   }
 
-  spawnBloodBurst(position, count = 20, isSplash = false) {
-    const mat = isSplash ? this.splashMat : this.bloodMat;
-    for (let i = 0; i < count; i++) {
-      const mesh = new THREE.Mesh(this.particleGeo, mat);
-      mesh.position.copy(position);
-      const scale = 0.6 + Math.random() * 1.3;
-      mesh.scale.setScalar(scale);
-
-      const vel = new THREE.Vector3(
-        (Math.random() - 0.5) * 14,
-        (Math.random() - 0.3) * 14,
-        (Math.random() - 0.5) * 14
-      );
-
-      this.scene.add(mesh);
-      this.particles.push({
-        mesh,
-        vel,
-        life: 0.75 + Math.random() * 0.45
-      });
-    }
-  }
-
-  spawnWakeBubble(position, scale = 1.0) {
-    if (this.particles.length > 140) return;
-    const mesh = new THREE.Mesh(this.bubbleGeo, this.bubbleMat);
-    mesh.position.set(
-      position.x + (Math.random() - 0.5) * 1.2 * scale,
-      position.y + (Math.random() - 0.5) * 0.8 * scale,
-      position.z + (Math.random() - 0.5) * 1.2 * scale
-    );
-    mesh.scale.setScalar((0.7 + Math.random() * 1.1) * scale);
-    this.scene.add(mesh);
-    this.particles.push({
-      mesh,
-      vel: new THREE.Vector3((Math.random() - 0.5) * 2, 2.5 + Math.random() * 2, (Math.random() - 0.5) * 2),
-      life: 0.45 + Math.random() * 0.35
-    });
-  }
-
-  respawnPrey(type) {
-    if (type === 'fish') this._spawnFish();
-    else if (type === 'turtle') this._spawnTurtle();
-    else if (type === 'human') this._spawnDiver(Math.random() < 0.5);
-    else if (type === 'boat') this._spawnBoat();
-    else if (type === 'seagull') this._spawnSeagull();
-    else if (type === 'sub') this._spawnGoldenSub();
-  }
-
   update(dt, shark) {
     const sharkPos = shark.position;
+    const animCullDistSq = 140 * 140;
 
     for (let i = 0; i < this.preyList.length; i++) {
       const p = this.preyList[i];
@@ -451,10 +643,11 @@ export class EcosystemManager {
 
       let speedMult = 1.0;
 
-      if (p.type !== 'boat' && p.type !== 'seagull' && p.type !== 'sub' && distSq < 28 * 28) {
+      // Balanced flee behavior: prey reacts within 24m with a fair burst so chases feel exciting
+      if (p.type !== 'boat' && p.type !== 'seagull' && p.type !== 'sub' && distSq < 24 * 24) {
         const fleeYaw = Math.atan2(-dx, -dz);
-        p.yaw = THREE.MathUtils.lerp(p.yaw, fleeYaw, dt * 5.0);
-        speedMult = 1.65;
+        p.yaw = THREE.MathUtils.lerp(p.yaw, fleeYaw, dt * 4.2);
+        speedMult = p.type === 'squid' ? 1.55 : 1.42;
       } else {
         p.yaw += Math.sin(p.phase * 0.25) * 0.45 * dt;
       }
@@ -468,7 +661,7 @@ export class EcosystemManager {
         p.mesh.rotation.z = Math.sin(p.phase * 0.35) * 0.06;
       } else if (p.type === 'seagull') {
         p.mesh.position.y = p.baseY + Math.sin(p.phase * 0.5) * 1.1;
-        if (p.wingL && p.wingR) {
+        if (distSq < animCullDistSq && p.wingL && p.wingR) {
           const flap = Math.sin(p.phase * 2.2) * 0.55;
           p.wingL.rotation.z = flap;
           p.wingR.rotation.z = -flap;
@@ -491,16 +684,19 @@ export class EcosystemManager {
 
       p.mesh.rotation.y = p.yaw;
 
-      if (p.tail) p.tail.rotation.y = Math.sin(p.phase * 1.8) * 0.42;
-      if (p.flipL && p.flipR) {
-        const f = Math.sin(p.phase) * 0.38;
-        p.flipL.rotation.z = f;
-        p.flipR.rotation.z = -f;
-      }
-      if (p.legL && p.legR) {
-        const k = Math.sin(p.phase * 1.5) * 0.45;
-        p.legL.rotation.x = k;
-        p.legR.rotation.x = -k;
+      // Distance-culled limb/fin animations
+      if (distSq < animCullDistSq) {
+        if (p.tail) p.tail.rotation.y = Math.sin(p.phase * 1.8) * 0.42;
+        if (p.flipL && p.flipR) {
+          const f = Math.sin(p.phase) * 0.38;
+          p.flipL.rotation.z = f;
+          p.flipR.rotation.z = -f;
+        }
+        if (p.legL && p.legR) {
+          const k = Math.sin(p.phase * 1.5) * 0.45;
+          p.legL.rotation.x = k;
+          p.legR.rotation.x = -k;
+        }
       }
     }
 
@@ -511,17 +707,39 @@ export class EcosystemManager {
       m.mesh.rotation.y += dt * 0.35;
     }
 
-    for (let i = this.particles.length - 1; i >= 0; i--) {
-      const pt = this.particles[i];
+    // Update pooled particles in O(1) swap-pop
+    for (let i = this.activeParticles.length - 1; i >= 0; i--) {
+      const pt = this.activeParticles[i];
       pt.life -= dt;
       if (pt.life <= 0) {
-        this.scene.remove(pt.mesh);
-        this.particles.splice(i, 1);
+        pt.mesh.visible = false;
+        pt.inUse = false;
+        const lastIdx = this.activeParticles.length - 1;
+        this.activeParticles[i] = this.activeParticles[lastIdx];
+        this.activeParticles.pop();
         continue;
       }
       pt.mesh.position.addScaledVector(pt.vel, dt);
       pt.vel.multiplyScalar(0.92);
       pt.mesh.scale.multiplyScalar(0.96);
+    }
+
+    // Update pooled shockwave / splash rings
+    for (let i = this.activeRings.length - 1; i >= 0; i--) {
+      const r = this.activeRings[i];
+      r.life -= dt;
+      if (r.life <= 0) {
+        r.mesh.visible = false;
+        r.inUse = false;
+        const lastIdx = this.activeRings.length - 1;
+        this.activeRings[i] = this.activeRings[lastIdx];
+        this.activeRings.pop();
+        continue;
+      }
+      const progress = 1.0 - r.life / r.maxLife;
+      const scale = 0.5 + progress * r.maxScale;
+      r.mesh.scale.setScalar(scale);
+      r.mat.opacity = (1.0 - progress) * 0.78;
     }
   }
 }

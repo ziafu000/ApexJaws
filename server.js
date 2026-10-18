@@ -4,6 +4,16 @@ const path = require('path');
 const crypto = require('crypto');
 
 const PORT = process.env.PORT || 3005;
+const MAX_RX_BUFFER = 65536;
+const VALID_SKINS = new Set([
+  'greatwhite',
+  'hammerhead',
+  'goblin',
+  'megalodon',
+  'mecha',
+  'magma',
+  'abyss'
+]);
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -16,8 +26,24 @@ const MIME_TYPES = {
 };
 
 const server = http.createServer((req, res) => {
-  const safeUrl = req.url === '/' ? '/index.html' : req.url.split('?')[0];
-  const filePath = path.join(__dirname, safeUrl);
+  const rawPath = req.url === '/' ? '/index.html' : req.url.split('?')[0];
+  let decodedPath = '/index.html';
+  try {
+    decodedPath = decodeURIComponent(rawPath);
+  } catch (_) {
+    res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('400 Bad Request');
+    return;
+  }
+
+  const filePath = path.resolve(__dirname, '.' + decodedPath);
+  const relPath = path.relative(__dirname, filePath);
+  if (relPath.startsWith('..') || path.isAbsolute(relPath)) {
+    res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('403 Forbidden');
+    return;
+  }
+
   const ext = path.extname(filePath).toLowerCase();
 
   fs.readFile(filePath, (err, content) => {
@@ -35,26 +61,26 @@ const server = http.createServer((req, res) => {
 });
 
 // ============================================================================
-// ULTRA-LIGHTWEIGHT ZERO-DEPENDENCY RFC 6455 WEBSOCKET MULTIPLAYER SERVER
+// HIGH-THROUGHPUT ZERO-DEPENDENCY RFC 6455 WEBSOCKET MULTIPLAYER SERVER
 // ============================================================================
 const clients = new Map(); // socket -> player state
 
-function encodeWsFrame(dataStr) {
-  const payload = Buffer.from(dataStr, 'utf8');
+function encodeWsFrame(dataStr, opcode = 0x81) {
+  const payload = Buffer.isBuffer(dataStr) ? dataStr : Buffer.from(dataStr, 'utf8');
   const len = payload.length;
   let header;
   if (len < 126) {
-    header = Buffer.alloc(2);
-    header[0] = 0x81; // FIN + text frame
+    header = Buffer.allocUnsafe(2);
+    header[0] = opcode;
     header[1] = len;
   } else if (len < 65536) {
-    header = Buffer.alloc(4);
-    header[0] = 0x81;
+    header = Buffer.allocUnsafe(4);
+    header[0] = opcode;
     header[1] = 126;
     header.writeUInt16BE(len, 2);
   } else {
-    header = Buffer.alloc(10);
-    header[0] = 0x81;
+    header = Buffer.allocUnsafe(10);
+    header[0] = opcode;
     header[1] = 127;
     header.writeBigUInt64BE(BigInt(len), 2);
   }
@@ -63,6 +89,7 @@ function encodeWsFrame(dataStr) {
 
 function decodeWsFrames(buffer) {
   const messages = [];
+  const pings = [];
   let offset = 0;
 
   while (offset + 2 <= buffer.length) {
@@ -74,7 +101,7 @@ function decodeWsFrames(buffer) {
     let headerLen = 2;
 
     if (opcode === 0x8) {
-      return { messages, close: true, remaining: Buffer.alloc(0) };
+      return { messages, pings, close: true, remaining: Buffer.alloc(0) };
     }
 
     if (payloadLen === 126) {
@@ -87,11 +114,15 @@ function decodeWsFrames(buffer) {
       headerLen = 10;
     }
 
+    if (payloadLen > MAX_RX_BUFFER) {
+      return { messages, pings, close: true, remaining: Buffer.alloc(0) };
+    }
+
     const maskLen = isMasked ? 4 : 0;
     const totalFrameLen = headerLen + maskLen + payloadLen;
     if (offset + totalFrameLen > buffer.length) break;
 
-    const payload = Buffer.alloc(payloadLen);
+    const payload = Buffer.allocUnsafe(payloadLen);
     if (isMasked) {
       const maskOffset = offset + headerLen;
       const dataOffset = maskOffset + 4;
@@ -104,17 +135,31 @@ function decodeWsFrames(buffer) {
 
     if (opcode === 0x1) {
       messages.push(payload.toString('utf8'));
+    } else if (opcode === 0x9) {
+      pings.push(payload);
     }
     offset += totalFrameLen;
   }
 
-  return { messages, close: false, remaining: buffer.slice(offset) };
+  return {
+    messages,
+    pings,
+    close: false,
+    remaining: offset === 0 ? buffer : buffer.subarray(offset)
+  };
+}
+
+function clampNum(val, min, max, fallback) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return n < min ? min : n > max ? max : n;
 }
 
 function broadcast(obj, excludeSocket = null) {
+  if (clients.size === 0) return;
   const frame = encodeWsFrame(JSON.stringify(obj));
   for (const [sock] of clients.entries()) {
-    if (sock !== excludeSocket && !sock.destroyed) {
+    if (sock !== excludeSocket && !sock.destroyed && sock.writable) {
       try {
         sock.write(frame);
       } catch (_) {}
@@ -128,6 +173,9 @@ server.on('upgrade', (req, socket) => {
     socket.destroy();
     return;
   }
+
+  // Disable Nagle algorithm for ultra-low-latency real-time position sync
+  socket.setNoDelay(true);
 
   const acceptKey = crypto
     .createHash('sha1')
@@ -166,7 +214,6 @@ server.on('upgrade', (req, socket) => {
 
   clients.set(socket, playerState);
 
-  // Send welcome packet with assigned ID
   socket.write(
     encodeWsFrame(
       JSON.stringify({
@@ -179,7 +226,11 @@ server.on('upgrade', (req, socket) => {
   let rxBuffer = Buffer.alloc(0);
 
   socket.on('data', (chunk) => {
-    rxBuffer = Buffer.concat([rxBuffer, chunk]);
+    if (rxBuffer.length + chunk.length > MAX_RX_BUFFER) {
+      socket.destroy();
+      return;
+    }
+    rxBuffer = rxBuffer.length === 0 ? chunk : Buffer.concat([rxBuffer, chunk]);
     const decoded = decodeWsFrames(rxBuffer);
     rxBuffer = decoded.remaining;
 
@@ -188,7 +239,14 @@ server.on('upgrade', (req, socket) => {
       return;
     }
 
-    for (const raw of decoded.messages) {
+    for (let p = 0; p < decoded.pings.length; p++) {
+      if (!socket.destroyed && socket.writable) {
+        socket.write(encodeWsFrame(decoded.pings[p], 0x8a));
+      }
+    }
+
+    for (let i = 0; i < decoded.messages.length; i++) {
+      const raw = decoded.messages[i];
       try {
         const msg = JSON.parse(raw);
         const st = clients.get(socket);
@@ -197,17 +255,17 @@ server.on('upgrade', (req, socket) => {
 
         if (msg.type === 'state') {
           st.name = String(msg.name || st.name).slice(0, 18);
-          st.skin = msg.skin || st.skin;
-          st.x = Number(msg.x) || 0;
-          st.y = Number(msg.y) || 0;
-          st.z = Number(msg.z) || 0;
-          st.yaw = Number(msg.yaw) || 0;
-          st.pitch = Number(msg.pitch) || 0;
-          st.scale = Number(msg.scale) || 1;
-          st.level = Number(msg.level) || 1;
-          st.score = Number(msg.score) || 0;
-          st.hp = Number(msg.hp) || 100;
-          st.maxHp = Number(msg.maxHp) || 100;
+          st.skin = VALID_SKINS.has(msg.skin) ? msg.skin : st.skin;
+          st.x = +clampNum(msg.x, -250, 250, 0).toFixed(2);
+          st.y = +clampNum(msg.y, -40, 80, 8).toFixed(2);
+          st.z = +clampNum(msg.z, -250, 250, 0).toFixed(2);
+          st.yaw = +clampNum(msg.yaw, -1000, 1000, 0).toFixed(3);
+          st.pitch = +clampNum(msg.pitch, -2, 2, 0).toFixed(3);
+          st.scale = +clampNum(msg.scale, 0.5, 4.0, 1.0).toFixed(2);
+          st.level = clampNum(msg.level, 1, 5, 1);
+          st.score = Math.floor(clampNum(msg.score, 0, 9999999, 0));
+          st.hp = Math.ceil(clampNum(msg.hp, 0, 1000, 100));
+          st.maxHp = Math.ceil(clampNum(msg.maxHp, 50, 1000, 100));
           st.isBoosting = Boolean(msg.isBoosting);
           st.isFrenzy = Boolean(msg.isFrenzy);
           st.isLunging = Boolean(msg.isLunging);
@@ -217,16 +275,16 @@ server.on('upgrade', (req, socket) => {
               type: 'pvp_bite',
               attackerId: st.id,
               attackerName: st.name,
-              targetId: msg.targetId,
-              damage: Number(msg.damage) || 24
+              targetId: String(msg.targetId || ''),
+              damage: clampNum(msg.damage, 5, 160, 26)
             },
             null
           );
         } else if (msg.type === 'kill_feed') {
           broadcast({
             type: 'kill_feed',
-            text: String(msg.text || '').slice(0, 80),
-            color: msg.color || '#ffd200'
+            text: String(msg.text || '').slice(0, 90),
+            color: String(msg.color || '#f5b700').slice(0, 16)
           });
         }
       } catch (_) {}
@@ -245,22 +303,25 @@ server.on('upgrade', (req, socket) => {
   socket.on('error', cleanup);
 });
 
-// 20Hz World Snapshot Broadcast to all connected players
+// 20Hz Pre-Allocated World Snapshot Broadcast Loop
+const snapshotPlayers = [];
 setInterval(() => {
+  if (clients.size === 0) return;
   const now = Date.now();
-  const players = [];
+  snapshotPlayers.length = 0;
+
   for (const [sock, st] of clients.entries()) {
     if (now - st.lastSeen > 15000 || sock.destroyed) {
       clients.delete(sock);
       continue;
     }
-    players.push(st);
+    snapshotPlayers.push(st);
   }
-  if (players.length > 0) {
-    broadcast({ type: 'world_state', players });
+  if (snapshotPlayers.length > 0) {
+    broadcast({ type: 'world_state', players: snapshotPlayers });
   }
 }, 50);
 
 server.listen(PORT, () => {
-  console.log(`🦈 APEX JAWS 3D Multiplayer Server running at http://localhost:${PORT}`);
+  console.log(`APEX JAWS 3D Multiplayer Server running at http://localhost:${PORT}`);
 });
