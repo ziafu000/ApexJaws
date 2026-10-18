@@ -37,7 +37,8 @@ const server = http.createServer((req, res) => {
   }
 
   const filePath = path.resolve(__dirname, '.' + decodedPath);
-  if (!filePath.startsWith(__dirname)) {
+  const relPath = path.relative(__dirname, filePath);
+  if (relPath.startsWith('..') || path.isAbsolute(relPath)) {
     res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
     res.end('403 Forbidden');
     return;

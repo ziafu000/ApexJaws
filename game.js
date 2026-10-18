@@ -913,6 +913,8 @@ class SharkSimulatorGame {
 
   _checkSharkPvpCollisions(isLunge = false) {
     if (!isLunge && !this.shark.isFrenzy && this.shark.skillActiveTimer <= 0) return false;
+    const now = performance.now();
+    const biteCooldownMs = 450;
     const mouthPos = this.shark.getMouthPosition();
     const skin = this.shark.getSkinConfig();
     const reachMod = skin.reachMod || 1.0;
@@ -921,8 +923,10 @@ class SharkSimulatorGame {
 
     // 1. Check vs Arena Bots
     for (const [, bot] of this.arenaBots.entries()) {
+      if (bot.lastBittenAt && now - bot.lastBittenAt < biteCooldownMs) continue;
       const hitDist = 2.6 * bot.scale + 1.85 * this.shark.scale * reachMod;
       if (mouthPos.distanceToSquared(bot.position) <= hitDist * hitDist) {
+        bot.lastBittenAt = now;
         hitAny = true;
         bot.hp -= biteDmg;
         this.ecosystem.spawnBloodBurst(bot.position, 26, false);
@@ -957,8 +961,10 @@ class SharkSimulatorGame {
 
     // 2. Check vs Online Human Players
     for (const [id, remote] of this.remotePlayers.entries()) {
+      if (remote.lastBittenAt && now - remote.lastBittenAt < biteCooldownMs) continue;
       const hitDist = 2.5 * remote.scale + 1.85 * this.shark.scale * reachMod;
       if (mouthPos.distanceToSquared(remote.position) <= hitDist * hitDist) {
+        remote.lastBittenAt = now;
         hitAny = true;
         this.ecosystem.spawnBloodBurst(remote.position, 24, false);
         this.screenShake = 0.48;

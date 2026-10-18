@@ -269,6 +269,7 @@ export class OceanWorld {
       }
     }
 
+    coralInstanced.count = cIdx;
     rockInstanced.instanceMatrix.needsUpdate = true;
     coralInstanced.instanceMatrix.needsUpdate = true;
     if (coralInstanced.instanceColor) coralInstanced.instanceColor.needsUpdate = true;
