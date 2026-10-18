@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>APEX JAWS 3D ONLINE — Multiplayer Shark Arena</title>
+  <link rel="stylesheet" href="style.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.160.0/build/three.module.js"
+      }
+    }
+  </script>
+</head>
+<body>
+  <!-- 3D Canvas Container -->
+  <div id="canvas-container"></div>
+
+  <!-- Underwater / Frenzy / Breach Screen FX Overlays -->
+  <div id="water-overlay" class="fx-overlay"></div>
+  <div id="frenzy-overlay" class="fx-overlay"></div>
+  <div id="damage-overlay" class="fx-overlay"></div>
+
+  <!-- 3D Floating Nameplates for Online Players & Rivals -->
+  <div id="nameplates-container"></div>
+
+  <!-- On-screen 3D Target Tracker Marker -->
+  <div id="target-tracker" class="target-tracker hidden">
+    <div class="tracker-diamond"></div>
+    <span id="tracker-label">MỒI</span>
+  </div>
+
+  <!-- Floating 3D Score Popups Container -->
+  <div id="popups-container"></div>
+
+  <!-- HUD Interface -->
+  <div id="hud" class="hidden">
+    <!-- Top Bar: Vitals, Center Demo Toolbar, Right Leaderboard -->
+    <div class="hud-top">
+      <!-- Left: Shark Vitals -->
+      <div class="vitals-panel glass-panel">
+        <div class="shark-rank-header">
+          <span id="shark-stage-badge" class="stage-badge">CẤP 1</span>
+          <span id="shark-stage-name" class="stage-name">Cá Mập Rạn San Hô</span>
+          <span id="shark-mass" class="shark-mass">120 kg</span>
+        </div>
+
+        <div class="bar-group">
+          <div class="bar-label">
+            <span>MÁU &amp; ĐỘ NO (HP)</span>
+            <span id="hp-text">100 / 100</span>
+          </div>
+          <div class="bar-track">
+            <div id="hp-fill" class="bar-fill hp-fill"></div>
+          </div>
+        </div>
+
+        <div class="bar-group">
+          <div class="bar-label">
+            <span>TĂNG TỐC (BOOST)</span>
+            <span id="boost-text">100%</span>
+          </div>
+          <div class="bar-track">
+            <div id="boost-fill" class="bar-fill boost-fill"></div>
+          </div>
+        </div>
+
+        <div class="bar-group">
+          <div class="bar-label">
+            <span>TIẾN HÓA (XP)</span>
+            <span id="xp-text">0 / 140</span>
+          </div>
+          <div class="bar-track">
+            <div id="xp-fill" class="bar-fill xp-fill"></div>
+          </div>
+        </div>
+
+        <div class="quick-toggles" style="margin-top:10px; justify-content:space-between;">
+          <button id="btn-steer-mode" class="hud-btn" title="Đổi chế độ lái [M]">Lái: Phím [M]</button>
+          <button id="btn-audio" class="hud-btn" title="Bật/Tắt Âm Thanh [N]">🔊 Âm thanh [N]</button>
+          <span id="online-status-pill" class="online-pill">🟢 ONLINE</span>
+        </div>
+      </div>
+
+      <!-- Center: Blood Frenzy, Quick Demo Toolbar & Kill Feed -->
+      <div class="center-top-hud">
+        <div class="frenzy-box glass-panel">
+          <div class="frenzy-header">
+            <span>🔥 CUỒNG SÁT (BLOOD FRENZY)</span>
+            <span id="combo-multiplier">x1.0</span>
+          </div>
+          <div class="bar-track">
+            <div id="frenzy-fill" class="bar-fill frenzy-fill"></div>
+          </div>
+        </div>
+
+        <!-- Quick Demo Action Buttons -->
+        <div class="demo-toolbar glass-panel">
+          <button id="btn-ai-demo" class="demo-btn" title="Cá mập tự động bơi săn mồi [T]">
+            🤖 Auto-Demo: TẮT [T]
+          </button>
+          <button id="btn-demo-evolve" class="demo-btn" title="Tiến hóa ngay lên cấp tiếp theo [G]">
+            ⚡ Tiến Hóa [G]
+          </button>
+          <button id="btn-demo-frenzy" class="demo-btn" title="Kích hoạt ngay Cuồng Sát [B]">
+            🔥 Cuồng Sát [B]
+          </button>
+          <button id="btn-demo-breach" class="demo-btn" title="Phóng vọt lên khỏi mặt nước [J]">
+            🌊 Phóng Lên Trời [J]
+          </button>
+        </div>
+
+        <div id="event-banner" class="event-banner"></div>
+        <div id="kill-feed" class="kill-feed"></div>
+      </div>
+
+      <!-- Right: Score & Live Online Leaderboard -->
+      <div class="score-panel glass-panel">
+        <div class="score-header-row">
+          <div>
+            <div class="score-label">ĐIỂM CỦA BẠN</div>
+            <div id="score-value" class="score-value">0</div>
+          </div>
+          <div class="mini-stats">
+            <div>Mồi: <strong id="prey-count">0</strong></div>
+            <div>Sâu: <strong id="depth-value">5m</strong></div>
+          </div>
+        </div>
+
+        <div class="leaderboard-box">
+          <div class="lb-title">🏆 BẢNG XẾP HẠNG ĐẠI DƯƠNG</div>
+          <div id="leaderboard-list" class="lb-list"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Center Crosshair -->
+    <div id="crosshair">
+      <div class="ch-ring"></div>
+    </div>
+
+    <!-- Mobile / Touch Virtual Controls -->
+    <div id="touch-controls" class="touch-controls">
+      <div id="joystick-zone" class="joystick-zone">
+        <div id="joystick-knob" class="joystick-knob"></div>
+      </div>
+      <div class="touch-action-btns">
+        <button id="btn-touch-bite" class="touch-btn bite-btn">🦈 ĐỚP</button>
+        <button id="btn-touch-boost" class="touch-btn boost-btn">⚡ TĂNG TỐC</button>
+      </div>
+    </div>
+
+    <!-- Bottom HUD: Sonar Radar & Controls Guide -->
+    <div class="hud-bottom">
+      <div class="sonar-panel glass-panel">
+        <div class="sonar-title">SONAR ONLINE [Q]</div>
+        <canvas id="sonar-canvas" width="136" height="136"></canvas>
+        <div class="sonar-legend">
+          <span class="dot-prey">● Mồi</span>
+          <span class="dot-human">● Tàu/Boss</span>
+          <span class="dot-danger">● Người chơi/Mìn</span>
+        </div>
+      </div>
+
+      <div class="controls-bar glass-panel">
+        <div class="ctrl-item"><kbd>A</kbd><kbd>D</kbd> / <kbd>◀</kbd><kbd>▶</kbd> Rẽ Hướng</div>
+        <div class="ctrl-item"><kbd>W</kbd>/<kbd>Space</kbd> Lên • <kbd>S</kbd>/<kbd>C</kbd> Lặn</div>
+        <div class="ctrl-item"><kbd>Click Trái</kbd> / <kbd>F</kbd> Tự Lao Đớp Mồi</div>
+        <div class="ctrl-item"><kbd>Shift</kbd> Tăng Tốc</div>
+        <div class="ctrl-item"><kbd>T</kbd> Bật AI Tự Chơi</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Start / Lobby / Game Over Modal -->
+  <div id="overlay-screen" class="overlay-screen">
+    <div class="modal-card glass-panel">
+      <div class="badge-tag">🟢 LIVE ONLINE MULTIPLAYER 3D</div>
+      <h1 class="game-title">APEX <span>JAWS</span>.IO</h1>
+      <p id="modal-subtitle" class="game-subtitle">
+        Đấu trường cá mập 3D trực tuyến! Săn mồi, nuốt chửng tàu ngầm hoàng kim và cạnh tranh ngôi vương <strong>Megalodon</strong> cùng bạn bè!
+      </p>
+
+      <div id="gameover-stats" class="gameover-stats hidden">
+        <div class="stat-box">
+          <span>Tổng Điểm</span>
+          <strong id="final-score">0</strong>
+        </div>
+        <div class="stat-box">
+          <span>Mồi Đã Hạ</span>
+          <strong id="final-kills">0</strong>
+        </div>
+        <div class="stat-box">
+          <span>Cấp Tiến Hóa</span>
+          <strong id="final-stage">Cấp 1</strong>
+        </div>
+      </div>
+
+      <!-- Player Name & 3D Skin Customization -->
+      <div class="lobby-customizer">
+        <div class="input-row">
+          <label for="player-name-input">TÊN CÁ MẬP CỦA BẠN:</label>
+          <input id="player-name-input" type="text" maxlength="16" placeholder="Nhập tên của bạn..." value="" />
+        </div>
+
+        <div class="skin-selector-label">CHỌN SKIN CÁ MẬP 3D (XEM TRỰC TIẾP BÊN DƯỚI):</div>
+        <div id="skin-selector" class="skin-selector">
+          <button class="skin-pill active" data-skin="greatwhite">🦈 Cá Mập Trắng</button>
+          <button class="skin-pill" data-skin="cyber">⚡ Cyber Neon</button>
+          <button class="skin-pill" data-skin="magma">🔥 Hỏa Ngục Magma</button>
+          <button class="skin-pill" data-skin="golden">👑 Hoàng Kim</button>
+          <button class="skin-pill" data-skin="abyss">👻 Bóng Ma Đáy Vực</button>
+        </div>
+      </div>
+
+      <div class="action-buttons">
+        <button id="btn-start" class="btn-primary">🎮 VÀO TRẬN ONLINE</button>
+        <button id="btn-start-demo" class="btn-secondary">🤖 BẬT AI TỰ CHƠI DEMO</button>
+      </div>
+      <div class="hint-footer">
+        Hỗ trợ cả <strong>Máy Tính (PC)</strong> &amp; <strong>Điện Thoại (Cảm ứng)</strong> • Phím <kbd>T</kbd> bật/tắt AI Auto-Demo
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="game.js"></script>
+</body>
+</html>

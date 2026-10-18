@@ -1,0 +1,17 @@
+{
+  "name": "apex-jaws-3d",
+  "version": "1.0.0",
+  "description": "APEX JAWS.IO 3D — Lightweight Real-Time Multiplayer 3D Shark Simulator in Three.js & Node.js",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "keywords": [
+    "threejs",
+    "shark-simulator",
+    "3d-game",
+    "multiplayer",
+    "websocket"
+  ],
+  "license": "MIT"
+}
